@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SilentLamps</title>
+<style>
+:root{--bg:#1c2233;--panel:#262e45;--line:#38425f;--text:#e9ebf2;--muted:#98a0b5;--lamp:#f0b84a;--ink:#1c2233}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:640px;margin:0 auto;padding:28px 18px 60px}
+header{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:22px}
+h1{font:600 30px/1 Georgia,"Times New Roman",serif;margin:0;letter-spacing:.01em}
+button{font:inherit;color:var(--text);background:transparent;border:1px solid var(--line);border-radius:8px;padding:8px 14px;cursor:pointer}
+button:hover{border-color:var(--muted)}
+button.primary{background:var(--lamp);border-color:var(--lamp);color:var(--ink);font-weight:600}
+button:focus-visible,input:focus-visible{outline:2px solid var(--lamp);outline-offset:2px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px}
+.lamp{background:var(--panel);border-left:4px solid var(--line);border-radius:6px;padding:14px 16px;margin-bottom:12px;transition:opacity .2s}
+.lamp.on{border-left-color:var(--lamp)}
+.lamp.busy{opacity:.55;pointer-events:none}
+.top{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.name{font-weight:600}
+.sub{color:var(--muted);font-size:13px}
+.row{display:grid;grid-template-columns:96px 1fr;align-items:center;gap:10px;margin-top:12px;font-size:14px;color:var(--muted)}
+input[type=range]{width:100%;accent-color:var(--lamp)}
+input.hue{-webkit-appearance:none;appearance:none;height:10px;border-radius:5px;background:linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)}
+input.temp{-webkit-appearance:none;appearance:none;height:10px;border-radius:5px;background:linear-gradient(90deg,#ffa63d,#fff,#9cc7ff)}
+input.hue::-webkit-slider-thumb,input.temp::-webkit-slider-thumb{-webkit-appearance:none;width:20px;height:20px;border-radius:50%;background:#fff;border:2px solid var(--ink)}
+input.hue::-moz-range-thumb,input.temp::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:#fff;border:2px solid var(--ink)}
+.sw{position:relative;width:46px;height:26px;flex:none}
+.sw input{opacity:0;position:absolute;inset:0;margin:0;cursor:pointer;z-index:1}
+.sw span{position:absolute;inset:0;background:var(--line);border-radius:13px;transition:background .15s}
+.sw span::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:var(--text);transition:transform .15s}
+.sw input:checked+span{background:var(--lamp)}
+.sw input:checked+span::after{transform:translateX(20px);background:var(--ink)}
+.sw input:focus-visible+span{outline:2px solid var(--lamp);outline-offset:2px}
+form{display:grid;gap:10px;max-width:380px}
+input[type=text],input[type=email],input[type=password]{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--text)}
+label{font-size:14px;color:var(--muted);display:grid;gap:4px}
+#msg{min-height:22px;color:var(--lamp);font-size:14px;margin-bottom:8px}
+.err{color:#ff9b8a;font-size:13px}
+p.hint{color:var(--muted);max-width:52ch}
+.link{border:0;padding:0;color:var(--muted);font-size:13px;text-decoration:underline}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+  <header><h1>SilentLamps</h1><button id="logout" class="link" hidden>Abmelden</button></header>
+  <div id="msg" role="status"></div>
+  <div id="app"></div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = t => String(t ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let lamps = [];
+
+async function api(path, body) {
+  const opt = body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)};
+  const r = await fetch("/api/" + path, opt);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || "Das hat nicht geklappt.");
+  return j;
+}
+const say = t => { $("#msg").textContent = t || ""; };
+
+async function load() {
+  say("Lampen werden abgefragt …");
+  try {
+    const s = await api("state");
+    lamps = s.lamps;
+    $("#logout").hidden = !s.configured;
+    s.configured ? renderMain() : renderLogin();
+    say("");
+  } catch (e) { say(e.message); }
+}
+
+function renderLogin() {
+  $("#app").innerHTML = `
+    <p class="hint">Melde dich mit dem Konto an, das du in der Tapo-App benutzt. Die Daten bleiben auf diesem Computer und gehen nur an deine Lampen.</p>
+    <form id="login">
+      <label>E-Mail<input type="email" name="email" required autocomplete="username"></label>
+      <label>Passwort<input type="password" name="password" required autocomplete="current-password"></label>
+      <button class="primary">Speichern und Lampen suchen</button>
+    </form>`;
+  $("#login").onsubmit = async e => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      await api("login", {email:f.get("email"), password:f.get("password")});
+      say("Lampen werden gesucht …");
+      const r = await api("discover", {});
+      await load();
+      say(r.found ? r.found + " Lampe(n) gefunden." : "Keine Lampe gefunden. Siehe Hinweise in der README.");
+    } catch (err) { say(err.message); }
+  };
+}
+
+function lampHTML(l) {
+  if (!l.online) return `<div class="lamp" data-host="${esc(l.host)}"><div class="top"><div><div class="name">${esc(l.host)}</div><div class="err">Nicht erreichbar: ${esc(l.error)}</div></div><button class="link" data-act="remove">Entfernen</button></div></div>`;
+  let rows = "";
+  if (l.dimmable) rows += `<div class="row">Helligkeit<input type="range" min="1" max="100" value="${l.brightness}" data-k="brightness" aria-label="Helligkeit"></div>`;
+  if (l.temp) rows += `<div class="row">Weiß<input class="temp" type="range" min="${l.temp_range[0]}" max="${l.temp_range[1]}" value="${l.color_temp || l.temp_range[0]}" data-k="temp" aria-label="Warm bis kalt"></div>`;
+  if (l.color) rows += `<div class="row">Farbe<input class="hue" type="range" min="0" max="360" value="${l.hue}" data-k="hue" aria-label="Farbton"></div>
+    <div class="row">Sättigung<input type="range" min="0" max="100" value="${l.saturation}" data-k="sat" aria-label="Sättigung"></div>`;
+  return `<div class="lamp ${l.on ? "on" : ""}" data-host="${esc(l.host)}">
+    <div class="top"><div><div class="name">${esc(l.name)}</div><div class="sub">${esc(l.model)} · ${esc(l.host)}</div></div>
+    <label class="sw"><input type="checkbox" data-k="on" ${l.on ? "checked" : ""} aria-label="An oder aus"><span></span></label></div>${rows}
+    <div style="margin-top:10px"><button class="link" data-act="remove">Entfernen</button></div></div>`;
+}
+
+function renderMain() {
+  $("#app").innerHTML = `
+    <div class="bar">
+      <button class="primary" data-act="all-on">Alle an</button>
+      <button data-act="all-off">Alle aus</button>
+      <button data-act="discover">Lampen suchen</button>
+    </div>
+    <div id="list"></div>
+    <details style="margin-top:22px"><summary class="sub">Lampe per IP-Adresse hinzufügen</summary>
+      <form id="add" style="margin-top:10px;grid-template-columns:1fr auto"><input type="text" name="host" placeholder="192.168.1.50" required><button>Hinzufügen</button></form>
+    </details>`;
+  $("#add").onsubmit = async e => {
+    e.preventDefault();
+    await api("add", {host:new FormData(e.target).get("host")});
+    load();
+  };
+  renderLamps();
+}
+
+function renderLamps() {
+  $("#list").innerHTML = lamps.length ? lamps.map(lampHTML).join("") : `<p class="hint">Noch keine Lampe da. Tippe auf „Lampen suchen“.</p>`;
+}
+
+async function send(card, data) {
+  const host = card.dataset.host;
+  card.classList.add("busy");
+  try {
+    const res = await api("lamp/" + encodeURIComponent(host), data);
+    lamps = lamps.map(l => l.host === host ? res : l);
+    say("");
+  } catch (e) { say(e.message); }
+  renderLamps();
+}
+
+document.addEventListener("change", e => {
+  const el = e.target, card = el.closest(".lamp");
+  if (!card || !el.dataset.k) return;
+  const v = card.querySelector.bind(card);
+  const k = el.dataset.k;
+  if (k === "on") send(card, {on:el.checked});
+  else if (k === "brightness") send(card, {brightness:el.value});
+  else if (k === "temp") send(card, {color_temp:el.value});
+  else send(card, {hue:v('[data-k="hue"]').value, saturation:v('[data-k="sat"]').value});
+});
+
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-act]");
+  if (!b) return;
+  const act = b.dataset.act;
+  try {
+    if (act === "remove") { await api("remove", {host:b.closest(".lamp").dataset.host}); return load(); }
+    if (act === "all-on" || act === "all-off") { say("Einen Moment …"); await api("all", {on:act === "all-on"}); return load(); }
+    if (act === "discover") { say("Lampen werden gesucht …"); const r = await api("discover", {}); await load(); say(r.found + " Lampe(n) gefunden."); }
+  } catch (err) { say(err.message); }
+});
+
+$("#logout").onclick = async () => { await api("logout", {}); load(); };
+load();
+</script>
+</body>
+</html>
